@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.fr.scanmanga
 
 import android.util.Base64
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
@@ -16,6 +17,7 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
+import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.inflate
 import keiyoushi.utils.ownTextOrNull
 import keiyoushi.utils.parseAs
@@ -23,6 +25,7 @@ import keiyoushi.utils.runWebView
 import keiyoushi.utils.textOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonElement
 import okhttp3.CookieJar
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -65,10 +68,12 @@ abstract class ScanManga : KeiSource() {
         .set("X-Requested-With", "")
 
     // Popular
-    override suspend fun getPopularMangaList(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getTopList("TOP-Manga-Webtoon-47")
+
+    private suspend fun getTopList(slug: String): MangasPage {
         // The mobile TOP page only has 130x45 banners; the desktop one has the actual covers but redirects mobile user agents
         val desktopHeaders = headers.newBuilder().setDesktopUserAgent().build()
-        val mangas = client.get("https://www.$domain/TOP-Manga-Webtoon-47.html", desktopHeaders, Fetch.DOCUMENT).asJsoup().select("#liste_series div.image_manga a:has(img)").map { element ->
+        val mangas = client.get("https://www.$domain/$slug.html", desktopHeaders, Fetch.DOCUMENT).asJsoup().select("#liste_series div.image_manga a:has(img)").map { element ->
             val img = element.selectFirst("img")!!
 
             SManga(
@@ -80,6 +85,32 @@ abstract class ScanManga : KeiSource() {
 
         return MangasPage(mangas, false)
     }
+
+    // Filters
+    private val tops = listOf(
+        "Aucun" to "",
+        "Tout" to "TOP-Manga-Webtoon-47",
+        "Adulte" to "TOP-Adulte-58",
+        "BD" to "TOP-BD-7",
+        "Ecchi" to "TOP-Ecchi-11",
+        "Isekai" to "TOP-Isekai-58",
+        "Josei" to "TOP-Josei-28",
+        "Novel" to "TOP-Novel",
+        "One Shot" to "TOP-One-Shot-3",
+        "Seinen" to "TOP-Seinen-13",
+        "Shojo" to "TOP-Shojo-40",
+        "Shojo-Ai" to "TOP-Shojo-Ai-3",
+        "Shonen" to "TOP-Shonen-56",
+        "Shonen-Ai" to "TOP-Shonen-Ai-8",
+        "Webcomic" to "TOP-Webcomics-14",
+        "Yaoi" to "TOP-Yaoi-111",
+        "Yuri" to "TOP-Yuri-34",
+        "Licencié" to "TOP-Licencie-37",
+    )
+
+    private class TopFilter(names: Array<String>) : Filter.Select<String>("Top (recherche vide)", names)
+
+    override fun getFilterList(data: JsonElement?): FilterList = FilterList(TopFilter(tops.map { it.first }.toTypedArray()))
 
     // Latest
     override suspend fun getLatestMangaList(page: Int): MangasPage {
@@ -104,8 +135,14 @@ abstract class ScanManga : KeiSource() {
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        if (query.isBlank()) {
+            val top = filters.firstInstanceOrNull<TopFilter>()?.state ?: 0
+            return getTopList(tops[if (top == 0) 1 else top].second)
+        }
+
         val url = baseSearchUrl.toHttpUrl().newBuilder()
             .addQueryParameter("term", query)
+            .addEncodedQueryParameter("16", null) // inclut les titres adultes
             .build()
 
         val searchHeaders = headers.newBuilder()
